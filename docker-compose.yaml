@@ -1,0 +1,194 @@
+services:
+  api:
+    container_name: evolution_api
+    image: evoapicloud/evolution-api:latest
+    restart: always
+    depends_on:
+      - redis
+      - postgres
+    ports:
+      - 8080:8080
+    volumes:
+      - evolution_instances:/evolution/instances
+    networks:
+      - evolution-net
+    env_file:
+      - .env
+    expose:
+      - 8080
+    deploy:
+      placement: 
+        constraints: [node.role == manager]
+
+  redis:
+    image: redis:latest
+    environment:
+      - REDIS_PASSWORD=${REDIS_PASSWORD}
+    restart: always
+    networks:
+      - evolution-net
+    container_name: redis
+    command: >
+      redis-server --port 6379 --appendonly yes
+    volumes:
+      - evolution_redis:/data
+    ports:
+      - 6379:6379
+
+  postgres:
+    container_name: postgres
+    image: postgres:15
+    networks:
+      - evolution-net
+    command: ["postgres", "-c", "max_connections=1000", "-c", "listen_addresses=*"]
+    restart: always
+    ports:
+      - 5432:5432
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=evolution
+      - POSTGRES_HOST_AUTH_METHOD=trust
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    expose:
+      - 5432
+  n8n:
+    image: n8nio/n8n:1.111.1
+    restart: always
+    container_name: n8n
+    ports:
+      - "5678:5678"
+    networks:
+      - evolution-net
+    environment:
+      - N8N_HOST=${N8N_HOST:-localhost}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      - N8N_EMAIL_MODE=smtp # or other
+      # Queue Mode Configuration
+      - N8N_EXECUTION_PROCESS=queue
+      - QUEUE_MODE=redis
+      - QUEUE_BULL_REDIS_HOST=redis
+      - QUEUE_BULL_REDIS_PORT=6379
+      # General Configuration
+      - GENERIC_TIMEZONE=America/Sao_Paulo
+      - TZ=America/Sao_Paulo # Set the container timezone
+      # Security Settings      (see https://docs.n8n.io/reference/security.html#environment-variables)
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_RUNNERS_ENABLED=true
+      - N8N_RELEASE_TYPE=stable
+      - N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE=true
+      # Execution data 
+      - EXECUTIONS_DATA_SAVE_ON_ERROR=all # Save executions ending in errors
+      - EXECUTIONS_DATA_SAVE_ON_SUCCESS=none # Don't save successful executions
+      - EXECUTIONS_DATA_SAVE_ON_PROGRESS=true # Don't save node progress for each execution
+      - EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS=false # Don't save manually launched executions
+      - EXECUTIONS_DATA_PRUNE=true 
+      - EXECUTIONS_DATA_MAX_AGE=168 # in hours
+      - EXECUTIONS_DATA_PRUNE_MAX_COUNT=5000 # Max number of finished executions to keep
+       # Features
+      - N8N_METRICS=true
+      - N8N_LOG_LEVEL=info
+      - N8N_USER_MANAGEMENT_DISABLED=false
+      # Database Configuration (Postgres)
+      - DB_SQLITE_POOL_SIZE=1
+      - DB_TYPE=postgresdb
+      - DB_POSTGRESDB_HOST=postgres
+      - DB_POSTGRESDB_PORT=5432
+      - DB_POSTGRESDB_DATABASE=evolution
+      - DB_POSTGRESDB_USER=${POSTGRES_USER}
+      - DB_POSTGRESDB_PASSWORD=${POSTGRES_PASSWORD}
+  
+    volumes:
+      - n8n_data:/home/node/.n8n
+    deploy:
+      resources:
+        limits:
+          cpus: '1'
+          memory: 256M
+        reservations:
+          cpus: '1'
+          memory: 256M
+
+  cloudflared:
+      command: 'tunnel --no-autoupdate run --token ${CLOUDFLARE_TOKEN}'
+      restart: unless-stopped
+      networks:
+        - evolution-net
+      image: 'cloudflare/cloudflared:latest'
+      container_name: cloudflared
+  
+  excalidraw:
+    image: excalidraw/excalidraw:latest
+    container_name: excalidraw
+    networks:
+      - evolution-net
+    ports:
+      - "808:80"
+    deploy:
+      mode: replicated
+      replicas: 1
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+        reservations:
+          cpus: '0.1'
+          memory: 128M
+    volumes:
+      - excalidraw_data:/data
+    environment:
+      - PASSWORD=${EXCALIDRAW_PASSWORD}
+      - EXCALIDRAW_JWT_SECRET=${EXCALIDRAW_JWT_SECRET}
+      - NODE_ENV=production
+  
+  prometheus:
+      image: 'prom/prometheus:v3.5.0'
+      ports:
+        - "9090:9090"
+      volumes:
+        - ./prometheus:/prometheus
+        - prometheus_data:/prometheus/data
+      command:
+        - '--config.file=/prometheus/prometheus.yml'
+        - '--storage.tsdb.path=/prometheus/data'
+        - '--web.listen-address=0.0.0.0:9090'
+        - '--web.external-url=http://localhost:9090'
+        - '--web.route-prefix=/'
+        - '--web.enable-lifecycle'
+      container_name: prometheus
+      restart: unless-stopped
+      networks:
+        - evolution-net
+    
+  grafana:
+      image: 'grafana/grafana:12.0.1'
+      container_name: grafana
+      ports:
+        - "3000:3000"
+      environment:
+        - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
+        - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+        - GF_INSTALL_PLUGINS=grafana-piechart-panel,grafana-clock-panel,grafana-simple-json-datasource, redis-datasource
+      volumes:
+        - grafana_data:/var/lib/grafana
+      restart: unless-stopped
+      networks:
+        - evolution-net
+
+volumes:
+  evolution_instances:
+  evolution_redis:
+  postgres_data:
+  n8n_data:
+  redis_data:
+  excalidraw_data:
+  cloudflared_data:
+  prometheus_data:
+  grafana_data:
+
+networks:
+  evolution-net:
+    name: evolution-net
+    driver: bridge
